@@ -1,0 +1,220 @@
+# Database Design & Normalization
+
+Good design balances normalization with practical needs. This covers normal forms, relationships, audit patterns, and key choices.
+
+## Normal Forms
+
+| Form | Rule |
+|------|------|
+| **1NF** | Atomic values, no repeating groups, unique rows |
+| **2NF** | 1NF + no partial dependencies (non-key depends on full key) |
+| **3NF** | 2NF + no transitive dependencies (non-key depends only on key) |
+| **BCNF** | Every determinant is a candidate key |
+
+```sql
+-- 1NF violation: repeating groups
+-- Bad: orders (id, product1, qty1, product2, qty2)
+
+-- 1NF compliant
+CREATE TABLE order_items (
+  order_id INTEGER,
+  product_id INTEGER,
+  quantity INTEGER,
+  PRIMARY KEY (order_id, product_id)
+);
+
+-- 2NF: split tables when non-key depends on part of key
+-- Bad: (order_id, product_id, product_name) — product_name depends only on product_id
+
+-- 3NF: remove transitive dependencies
+-- Bad: orders (id, user_id, user_city) — user_city depends on user_id
+-- Good: users (id, city), orders (id, user_id)
+```
+
+## When to Denormalize
+
+Denormalize for read performance when writes are less frequent.
+
+```sql
+-- Denormalized: store computed value to avoid JOINs
+CREATE TABLE orders (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER,
+  total DECIMAL(10,2),
+  user_name TEXT  -- denormalized from users
+);
+
+-- Or use materialized views
+CREATE MATERIALIZED VIEW order_summary AS
+SELECT o.id, o.total, u.name AS user_name
+FROM orders o
+JOIN users u ON u.id = o.user_id;
+```
+
+## Entity Relationships
+
+### One-to-One
+
+```sql
+-- User and profile (1:1)
+CREATE TABLE users (
+  id SERIAL PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL
+);
+
+CREATE TABLE user_profiles (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  first_name TEXT,
+  avatar_url TEXT
+);
+```
+
+### One-to-Many
+
+```sql
+-- User and orders (1:N)
+CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT);
+CREATE TABLE orders (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  total DECIMAL(10,2)
+);
+```
+
+### Many-to-Many (Junction Table)
+
+```sql
+-- Users and roles
+CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT);
+CREATE TABLE roles (id SERIAL PRIMARY KEY, name TEXT);
+CREATE TABLE user_roles (
+  user_id INTEGER REFERENCES users(id),
+  role_id INTEGER REFERENCES roles(id),
+  PRIMARY KEY (user_id, role_id)
+);
+```
+
+## Soft Deletes vs Hard Deletes
+
+### Soft Delete
+
+```sql
+CREATE TABLE products (
+  id SERIAL PRIMARY KEY,
+  name TEXT,
+  deleted_at TIMESTAMPTZ DEFAULT NULL
+);
+
+-- "Delete"
+UPDATE products SET deleted_at = NOW() WHERE id = 5;
+
+-- Query active
+SELECT * FROM products WHERE deleted_at IS NULL;
+
+-- Index for active lookup
+CREATE INDEX idx_products_active ON products (id) WHERE deleted_at IS NULL;
+```
+
+### Hard Delete
+
+```sql
+DELETE FROM order_items WHERE order_id = 123;
+DELETE FROM orders WHERE id = 123;
+```
+
+## Audit Columns
+
+```sql
+CREATE TABLE products (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  created_by INTEGER REFERENCES users(id),
+  updated_by INTEGER REFERENCES users(id)
+);
+
+-- Trigger to auto-update updated_at
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER products_updated_at
+  BEFORE UPDATE ON products
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+```
+
+## UUID vs SERIAL Primary Keys
+
+```sql
+-- SERIAL (auto-increment integer)
+CREATE TABLE users (
+  id SERIAL PRIMARY KEY,
+  email TEXT
+);
+
+-- UUID (random, good for distributed systems)
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+CREATE TABLE users (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  email TEXT
+);
+
+-- Or gen_random_uuid() (PG 13+)
+CREATE TABLE users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email TEXT
+);
+```
+
+## Natural vs Surrogate Keys
+
+```sql
+-- Surrogate: synthetic id (common)
+CREATE TABLE users (
+  id SERIAL PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL
+);
+
+-- Natural: business key as PK
+CREATE TABLE countries (
+  code CHAR(2) PRIMARY KEY,
+  name TEXT
+);
+
+-- Composite natural key
+CREATE TABLE enrollment (
+  student_id INTEGER,
+  course_id INTEGER,
+  semester TEXT,
+  PRIMARY KEY (student_id, course_id, semester)
+);
+```
+
+> **Good to know:** Use `TIMESTAMPTZ` for audit columns to store time with timezone. Prefer surrogate keys for most tables; use natural keys when they are stable and short (e.g., country codes).
+
+---
+
+## References
+
+- [Database Normalization (Wikipedia)](https://en.wikipedia.org/wiki/Database_normalization)
+- [PostgreSQL Data Types](https://www.postgresql.org/docs/current/datatype.html)
+- [uuid-ossp Extension](https://www.postgresql.org/docs/current/uuid-ossp.html)
+- [Use The Index Luke](https://use-the-index-luke.com/)
+
+---
+
+## Next Section
+
+[Built-in Functions](./023-built-in-functions.md)
+
+---
+
+## Metadata
+
+**Generated by AI**: Claude Opus 4.5 Thinking  
+**Created at**: 2026-02-27

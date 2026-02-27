@@ -1,0 +1,233 @@
+# Subqueries & CTEs
+
+## Scalar Subqueries
+
+A subquery that returns a single value:
+
+```sql
+SELECT
+    name,
+    price,
+    price - (SELECT AVG(price) FROM products) AS diff_from_avg
+FROM products;
+```
+
+## Subqueries in WHERE
+
+### IN
+
+```sql
+SELECT name, email
+FROM users
+WHERE id IN (
+    SELECT user_id FROM orders WHERE total > 500
+);
+```
+
+### EXISTS
+
+More efficient than `IN` for large datasets — stops at first match:
+
+```sql
+SELECT u.name, u.email
+FROM users u
+WHERE EXISTS (
+    SELECT 1 FROM orders o
+    WHERE o.user_id = u.id
+    AND o.total > 500
+);
+```
+
+### NOT EXISTS
+
+```sql
+-- Users who have never placed an order
+SELECT u.name
+FROM users u
+WHERE NOT EXISTS (
+    SELECT 1 FROM orders o WHERE o.user_id = u.id
+);
+```
+
+### ANY / ALL
+
+```sql
+-- Price greater than any product in 'Electronics'
+SELECT name, price
+FROM products
+WHERE price > ANY (
+    SELECT price FROM products WHERE category = 'Electronics'
+);
+
+-- Price greater than all products in 'Books'
+SELECT name, price
+FROM products
+WHERE price > ALL (
+    SELECT price FROM products WHERE category = 'Books'
+);
+```
+
+## Correlated Subqueries
+
+References the outer query — executes once per outer row:
+
+```sql
+-- Most recent order for each user
+SELECT u.name,
+    (SELECT MAX(o.created_at)
+     FROM orders o
+     WHERE o.user_id = u.id) AS last_order_date
+FROM users u;
+```
+
+## Subqueries in FROM
+
+Also called `derived tables`:
+
+```sql
+SELECT category, avg_price
+FROM (
+    SELECT category, AVG(price) AS avg_price
+    FROM products
+    GROUP BY category
+) AS category_stats
+WHERE avg_price > 100;
+```
+
+## CTEs (Common Table Expressions)
+
+The `WITH` clause creates named, reusable subqueries:
+
+```sql
+WITH active_users AS (
+    SELECT id, name, email
+    FROM users
+    WHERE active = true
+),
+user_orders AS (
+    SELECT user_id, COUNT(*) AS order_count, SUM(total) AS total_spent
+    FROM orders
+    GROUP BY user_id
+)
+SELECT
+    au.name,
+    au.email,
+    COALESCE(uo.order_count, 0) AS orders,
+    COALESCE(uo.total_spent, 0) AS spent
+FROM active_users au
+LEFT JOIN user_orders uo ON au.id = uo.user_id
+ORDER BY spent DESC;
+```
+
+## Recursive CTEs
+
+Traverse hierarchical or graph data:
+
+```sql
+-- Org chart traversal
+CREATE TABLE employees (
+    id    SERIAL PRIMARY KEY,
+    name  TEXT NOT NULL,
+    manager_id INT REFERENCES employees(id)
+);
+
+-- Find all reports under a manager (recursive)
+WITH RECURSIVE org_tree AS (
+    -- Base case: the root manager
+    SELECT id, name, manager_id, 0 AS depth
+    FROM employees
+    WHERE id = 1
+
+    UNION ALL
+
+    -- Recursive step: find direct reports
+    SELECT e.id, e.name, e.manager_id, ot.depth + 1
+    FROM employees e
+    INNER JOIN org_tree ot ON e.manager_id = ot.id
+)
+SELECT id, name, depth
+FROM org_tree
+ORDER BY depth, name;
+```
+
+### Generate a Number Series with Recursive CTE
+
+```sql
+WITH RECURSIVE numbers AS (
+    SELECT 1 AS n
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 10
+)
+SELECT n FROM numbers;
+```
+
+## Materialization Hints (PostgreSQL 12+)
+
+Control whether the CTE is evaluated once or inlined:
+
+```sql
+-- Force materialization (evaluate once, store in temp)
+WITH user_stats AS MATERIALIZED (
+    SELECT user_id, COUNT(*) AS cnt
+    FROM orders
+    GROUP BY user_id
+)
+SELECT * FROM user_stats WHERE cnt > 5;
+
+-- Force inlining (allows predicate pushdown)
+WITH user_stats AS NOT MATERIALIZED (
+    SELECT user_id, COUNT(*) AS cnt
+    FROM orders
+    GROUP BY user_id
+)
+SELECT * FROM user_stats WHERE cnt > 5;
+```
+
+## Writable CTEs
+
+Combine `INSERT`, `UPDATE`, or `DELETE` with `RETURNING`:
+
+```sql
+-- Archive and delete old orders in a single statement
+WITH archived AS (
+    DELETE FROM orders
+    WHERE created_at < NOW() - INTERVAL '2 years'
+    RETURNING *
+)
+INSERT INTO orders_archive
+SELECT * FROM archived;
+```
+
+```sql
+-- Insert a user and their first order atomically
+WITH new_user AS (
+    INSERT INTO users (name, email)
+    VALUES ('Alice', 'alice@example.com')
+    RETURNING id
+)
+INSERT INTO orders (user_id, total)
+SELECT id, 0.00 FROM new_user;
+```
+
+> **Good to know:** Before PostgreSQL 12, CTEs were always `MATERIALIZED` (evaluated once as an optimization fence). Starting with PostgreSQL 12, the planner may inline non-recursive, side-effect-free CTEs for better performance. Use `MATERIALIZED` / `NOT MATERIALIZED` hints when the default behavior isn't optimal.
+
+---
+
+## References
+
+- [PostgreSQL - Subqueries](https://www.postgresql.org/docs/current/functions-subquery.html)
+- [PostgreSQL - WITH Queries (CTEs)](https://www.postgresql.org/docs/current/queries-with.html)
+- [PostgreSQL - Recursive Queries](https://www.postgresql.org/docs/current/queries-with.html#QUERIES-WITH-RECURSIVE)
+
+---
+
+## Next Section
+
+- [Indexes & Performance](./014-indexes-performance.md)
+
+---
+
+## Metadata
+
+- **Generated by AI**: Claude Opus 4.5 Thinking
+- **Created at**: 2026-02-27
